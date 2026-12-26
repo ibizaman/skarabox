@@ -4,6 +4,10 @@
 }:
 let
   add-sops-cfg = pkgs.callPackage ../lib/add-sops-cfg.nix { };
+  decryptSecret = import ../lib/decrypt-secret.nix {
+    inherit pkgs;
+    sops = pkgs.sops;
+  };
   singleKeyFile = ./fixtures/single-ssh-key.pub;
   singleKey = pkgs.lib.removeSuffix "\n" (builtins.readFile singleKeyFile);
   multiKeyFile = ./fixtures/two-ssh-keys.pub;
@@ -56,6 +60,126 @@ let
       ) { })
       + "/.sops.yaml"
     );
+
+  decryptSecretCases =
+    pkgs.runCommand "test-decrypt-secret"
+      {
+        nativeBuildInputs = [
+          pkgs.age
+          pkgs.sops
+          pkgs.coreutils
+          pkgs.gnugrep
+          decryptSecret
+        ];
+      }
+      ''
+        set -eu
+        export HOME="$TMPDIR"
+        mkdir -p "$TMPDIR/work"
+        cd "$TMPDIR/work"
+
+        cat > plain.yaml <<'EOF'
+        test:
+          disks:
+            rootPassphrase: root-passphrase-1234
+            dataPassphrase: data-passphrase-5678
+            emptyPassphrase: ""
+            shortPassphrase: "short"
+            boundaryPassphrase: "12345678"
+        EOF
+
+        age-keygen -o key.txt 2>/dev/null
+        recipient="$(age-keygen -y key.txt)"
+        sops encrypt --age "$recipient" --input-type yaml --output-type yaml plain.yaml > secrets.yaml
+        export SOPS_AGE_KEY_FILE="$PWD/key.txt"
+
+        mkdir -p "$out"
+
+        run_case() {
+          name="$1"
+          file="$2"
+          path="$3"
+          expected_error="$4"
+
+          set +e
+          stdout="$(${pkgs.lib.getExe decryptSecret} "$file" "$path" test secretsRootPassphrasePath 2>stderr.txt)"
+          rc=$?
+          set -e
+
+          if [ -z "$expected_error" ]; then
+            error_match=yes
+          elif grep -qF "$expected_error" stderr.txt; then
+            error_match=yes
+          else
+            error_match=no
+          fi
+
+          printf '%s' "$rc" > "$out/$name.rc"
+          printf '%s' "$stdout" > "$out/$name.stdout"
+          printf '%s' "$error_match" > "$out/$name.err"
+        }
+
+        run_case valid "$PWD/secrets.yaml" "['test']['disks']['rootPassphrase']" ""
+        run_case boundary "$PWD/secrets.yaml" "['test']['disks']['boundaryPassphrase']" ""
+        run_case empty "$PWD/secrets.yaml" "['test']['disks']['emptyPassphrase']" "is empty"
+        run_case short "$PWD/secrets.yaml" "['test']['disks']['shortPassphrase']" "too short"
+        run_case missing_field "$PWD/secrets.yaml" "['test']['disks']['missing']" "failed to decrypt secret"
+        run_case missing_file "$PWD/does-not-exist.yaml" "['test']['disks']['rootPassphrase']" "does not exist"
+      '';
+
+  readDecryptSecretCase =
+    name:
+    let
+      read = file: builtins.readFile "${decryptSecretCases}/${name}.${file}";
+    in
+    {
+      rc = read "rc";
+      stdout = read "stdout";
+      errorMatch = read "err";
+    };
+
+  evalDisks =
+    {
+      dataPoolEnable ? true,
+    }:
+    (pkgs.lib.evalModules {
+      modules = [
+        {
+          options = {
+            disko.devices = pkgs.lib.mkOption {
+              type = pkgs.lib.types.anything;
+              default = { };
+            };
+            boot = pkgs.lib.mkOption {
+              type = pkgs.lib.types.anything;
+              default = { };
+            };
+            services = pkgs.lib.mkOption {
+              type = pkgs.lib.types.anything;
+              default = { };
+            };
+            fileSystems = pkgs.lib.mkOption {
+              type = pkgs.lib.types.anything;
+              default = { };
+            };
+          };
+        }
+        ../modules/disks.nix
+        {
+          config.skarabox.disks.rootPool = {
+            disk1 = "/dev/nvme0n1";
+            reservation = "500M";
+            bootloader = "uefi";
+          };
+          config.skarabox.disks.dataPool = {
+            enable = dataPoolEnable;
+            disk1 = "/dev/sda";
+            disk2 = "/dev/sdb";
+            reservation = "10G";
+          };
+        }
+      ];
+    }).config.disko.devices.zpool;
 in
 {
   testAddSopsCfg_new_alias = {
@@ -366,4 +490,73 @@ in
         x86Packages = x86Packages;
       };
     };
+
+  testDecryptSecretValid = {
+    expected = {
+      rc = "0";
+      stdout = "root-passphrase-1234";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "valid";
+  };
+
+  testDecryptSecretBoundary = {
+    expected = {
+      rc = "0";
+      stdout = "12345678";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "boundary";
+  };
+
+  testDecryptSecretEmpty = {
+    expected = {
+      rc = "1";
+      stdout = "";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "empty";
+  };
+
+  testDecryptSecretShort = {
+    expected = {
+      rc = "1";
+      stdout = "";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "short";
+  };
+
+  testDecryptSecretMissingField = {
+    expected = {
+      rc = "1";
+      stdout = "";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "missing_field";
+  };
+
+  testDecryptSecretMissingFile = {
+    expected = {
+      rc = "1";
+      stdout = "";
+      errorMatch = "yes";
+    };
+    expr = readDecryptSecretCase "missing_file";
+  };
+
+  testDisksPreCreateHookChecksRootPassphrase = {
+    expected = true;
+    expr = pkgs.lib.hasInfix "/tmp/root_passphrase" (evalDisks { }).root.preCreateHook;
+  };
+
+  testDisksPreCreateHookChecksDataPassphrase = {
+    expected = true;
+    expr = pkgs.lib.hasInfix "/tmp/data_passphrase" (evalDisks { }).zdata.preCreateHook;
+  };
+
+  testDisksPreCreateHookDataPassphraseAbsentWhenDisabled = {
+    expected = false;
+    expr = (evalDisks { dataPoolEnable = false; }) ? zdata;
+  };
 }
