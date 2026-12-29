@@ -16,6 +16,11 @@ Template:
 
 # Upcoming Release
 
+## Fixes
+
+- Only expose the `<host>-beacon` and `beacon-usbimager` packages on Linux, so that `nix flake check`
+  evaluates on macOS.
+
 # v1.7.0
 
 ## Breaking Changes
