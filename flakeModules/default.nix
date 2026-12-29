@@ -692,7 +692,6 @@ in
           {
             "${name}-boot-ssh" = boot-ssh;
             "${name}-sops" = sops;
-            "${name}-beacon" = beacon;
             "${name}-beacon-vm" = beacon-vm;
             "${name}-ssh-beacon" = ssh-beacon;
             "${name}-gen-knownhosts-file" = gen-knownhosts-file;
@@ -700,11 +699,13 @@ in
             "${name}-ssh" = ssh;
             "${name}-get-facter" = get-facter;
             "${name}-unlock" = unlock;
+          }
+          // optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            "${name}-beacon" = beacon;
           };
       in
       {
         packages = {
-          beacon-usbimager = pkgs.usbimager;
           inherit sops;
           inherit (pkgs) age;
           inherit (inputs'.skarabox.packages)
@@ -716,7 +717,10 @@ in
             sops-create-main-key
             ;
         }
-        // (concatMapAttrs mkHostPackages cfg.hosts);
+        // (concatMapAttrs mkHostPackages cfg.hosts)
+        // optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          beacon-usbimager = pkgs.usbimager;
+        };
       };
 
     flake =
