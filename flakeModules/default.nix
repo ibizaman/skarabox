@@ -11,6 +11,7 @@ let
   inherit (lib)
     concatMapAttrs
     concatStringsSep
+    mapAttrs
     mapAttrsToList
     mkOption
     optionalAttrs
@@ -317,6 +318,10 @@ in
           '';
         };
 
+        decryptSecret = import ../lib/decrypt-secret.nix {
+          inherit pkgs sops;
+        };
+
         mkHostPackages =
           name: cfg':
           let
@@ -523,30 +528,40 @@ in
                   inherit pkgs;
                   inherit (inputs.nixos-anywhere.packages.${system}) nixos-anywhere;
                 })
+                decryptSecret
                 sops
               ];
               text =
                 let
                   secrets = {
-                    "root_passphrase" = cfg'.secretsRootPassphrasePath;
+                    "root_passphrase" = {
+                      path = cfg'.secretsRootPassphrasePath;
+                      option = "secretsRootPassphrasePath";
+                    };
                   }
                   // (optionalAttrs hostCfg.skarabox.disks.dataPool.enable {
-                    "data_passphrase" = cfg'.secretsDataPassphrasePath;
+                    "data_passphrase" = {
+                      path = cfg'.secretsDataPassphrasePath;
+                      option = "secretsDataPassphrasePath";
+                    };
                   })
-                  // cfg'.extraSecretsPassphrasesPath;
+                  // (mapAttrs (secretName: path: {
+                    inherit path;
+                    option = "extraSecretsPassphrasesPath.${secretName}";
+                  }) cfg'.extraSecretsPassphrasesPath);
 
-                  diskEncryptionTmpFiles =
-                    let
-                      mkTmpFile = name: path: ''
-                        echo "Using secret at ${path} in file ${cfg'.secretsFilePath} for ${name}"
-                        secret_file_${name}="$(mktemp -u)"
-                        mkfifo -m 600 "$secret_file_${name}"
-                        trap 'rm -f "$secret_file_${name}"' EXIT
-                        # Write secret to FIFO in background - it will block until read
-                        sops decrypt --extract "${path}" "${cfg'.secretsFilePath}" > "$secret_file_${name}" &
-                      '';
-                    in
-                    mapAttrsToList mkTmpFile secrets;
+                  secretValues = mapAttrsToList (secretName: secret: ''
+                    secret_value_${secretName}="$(${lib.getExe decryptSecret} "${cfg'.secretsFilePath}" "${secret.path}" "${name}" "${secret.option}")"
+                  '') secrets;
+
+                  diskEncryptionTmpFiles = mapAttrsToList (secretName: secret: ''
+                    echo "Using secret at ${secret.path} in file ${cfg'.secretsFilePath} for ${secretName}"
+                    secret_file_${secretName}="$(mktemp -u)"
+                    mkfifo -m 600 "$secret_file_${secretName}"
+                    trap 'rm -f "$secret_file_${secretName}"' EXIT
+                    # Write secret to FIFO in background - it will block until read
+                    printf '%s' "$secret_value_${secretName}" > "$secret_file_${secretName}" &
+                  '') secrets;
                 in
                 ''
                   ip=${toString cfg'.ip}
@@ -556,6 +571,8 @@ in
                   export SOPS_AGE_KEY_FILE="${cfg.sopsKeyPath}"
 
                 ''
+                + concatStringsSep "\n" secretValues
+                + "\n"
                 + concatStringsSep "\n" diskEncryptionTmpFiles
                 + (
                   let
@@ -580,10 +597,10 @@ in
                         cfg'.hostKeyPath
                       ]
                       ++ (lib.flatten (
-                        mapAttrsToList (name: path: [
+                        mapAttrsToList (secretName: _: [
                           "--disk-encryption-keys"
-                          "/tmp/${name}"
-                          "\$secret_file_${name}"
+                          "/tmp/${secretName}"
+                          "\$secret_file_${secretName}"
                         ]) secrets
                       ));
 
@@ -663,6 +680,7 @@ in
 
               runtimeInputs = [
                 pkgs.coreutils
+                decryptSecret
                 sops
                 boot-ssh
               ];
@@ -670,7 +688,7 @@ in
               # skarabox-unlock-root answers systemd's ask-password request directly,
               # so this path must not allocate a TTY that could echo the passphrase.
               text = ''
-                root_passphrase="$(sops decrypt --extract "${cfg'.secretsRootPassphrasePath}" "${cfg'.secretsFilePath}")"
+                root_passphrase="$(${lib.getExe decryptSecret} "${cfg'.secretsFilePath}" "${cfg'.secretsRootPassphrasePath}" "${name}" "secretsRootPassphrasePath")"
                 timeout=300
                 started_at=$SECONDS
                 deadline=$((started_at + timeout))

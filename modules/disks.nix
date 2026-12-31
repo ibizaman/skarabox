@@ -226,6 +226,14 @@ in
           # Need to use another variable name otherwise I get SC2030 and SC2031 errors.
           preCreateHook = ''
             pname=$name
+            if [ ! -s /tmp/root_passphrase ]; then
+              echo "Error: root passphrase file /tmp/root_passphrase is missing or empty. Check skarabox.hosts.<name>.secretsRootPassphrasePath and skarabox.hosts.<name>.secretsFilePath." >&2
+              exit 1
+            fi
+            if ! grep -Eq '^.{8}' /tmp/root_passphrase; then
+              echo "Error: root passphrase in /tmp/root_passphrase is too short (minimum 8 characters). Check skarabox.hosts.<name>.secretsRootPassphrasePath." >&2
+              exit 1
+            fi
           '';
           # Needed to get back a prompt on next boot.
           # See https://github.com/nix-community/nixos-anywhere/issues/161#issuecomment-1642158475
@@ -329,6 +337,14 @@ in
           # Need to use another variable name otherwise I get SC2030 and SC2031 errors.
           preCreateHook = ''
             pname=$name
+            if [ ! -s /tmp/data_passphrase ]; then
+              echo "Error: data passphrase file /tmp/data_passphrase is missing or empty. Check skarabox.hosts.<name>.secretsDataPassphrasePath and skarabox.hosts.<name>.secretsFilePath." >&2
+              exit 1
+            fi
+            if ! grep -Eq '^.{8}' /tmp/data_passphrase; then
+              echo "Error: data passphrase in /tmp/data_passphrase is too short (minimum 8 characters). Check skarabox.hosts.<name>.secretsDataPassphrasePath." >&2
+              exit 1
+            fi
           '';
           postCreateHook = ''
             zfs set keylocation="file:///persist/data_passphrase" $pname;
